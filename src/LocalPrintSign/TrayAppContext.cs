@@ -119,23 +119,10 @@ namespace LocalPrintSign
                 }
 
                 StopWorkers();
-                string exePath = Application.ExecutablePath;
-                if (!SelfInstall.IsRunningFromInstallDir() && string.IsNullOrEmpty(_options.ExplicitConfigPath))
-                {
-                    try
-                    {
-                        SelfInstall.StopOtherInstancesInInstallDir();
-                        exePath = SelfInstall.CopyToInstallDir();
-                    }
-                    catch (Exception ex)
-                    {
-                        _agentLogger.Info("не удалось скопировать в папку установки: " + ex.Message);
-                    }
-                }
-
                 _configStore.Save(dlg.ResultConfig);
                 try
                 {
+                    string exePath = SelfInstall.IsRunningFromInstallDir() ? SelfInstall.DefaultExePath : Application.ExecutablePath;
                     AutoRunManager.SetEnabled(dlg.EnableAutostart, exePath);
                     _mainForm.RefreshAutostart(AutoRunManager.IsEnabled());
                 }
@@ -144,7 +131,7 @@ namespace LocalPrintSign
                     _agentLogger.Info("не удалось обновить автозапуск: " + ex.Message);
                 }
 
-                _agentLogger.Info("установлен, версия " + _version);
+                _agentLogger.Info("привязка обновлена, версия " + _version);
                 StartWorkers(dlg.ResultConfig);
                 if (dlg.ServerWantsSign)
                 {
@@ -336,7 +323,7 @@ namespace LocalPrintSign
             StopWorkers();
             try
             {
-                SelfInstall.ScheduleSelfDeleteAndRemoveData(_dataDir, Application.ExecutablePath);
+                SelfInstall.ScheduleSelfDeleteAndRemoveData(_dataDir);
             }
             catch (Exception ex)
             {
@@ -409,129 +396,6 @@ namespace LocalPrintSign
 
             string tip = "LocalPrintSign: " + (detail ?? string.Empty);
             _trayIcon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
-        }
-    }
-
-    internal sealed class AppOptions
-    {
-        public string ConfigPath { get; set; }
-        public string ExplicitConfigPath { get; set; }
-        public string DryRunDir { get; set; }
-        public bool Once { get; set; }
-        public bool Minimized { get; set; }
-
-        public static AppOptions Parse(string[] args)
-        {
-            var opts = new AppOptions
-            {
-                ConfigPath = Path.Combine(SelfInstall.DefaultInstallDir, "config.json")
-            };
-
-            for (int i = 0; i < args.Length; i++)
-            {
-                string arg = args[i];
-                if (string.Equals(arg, "--config", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
-                {
-                    opts.ConfigPath = args[++i];
-                    opts.ExplicitConfigPath = opts.ConfigPath;
-                }
-                else if (string.Equals(arg, "--dry-run", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
-                {
-                    opts.DryRunDir = args[++i];
-                }
-                else if (string.Equals(arg, "--once", StringComparison.OrdinalIgnoreCase))
-                {
-                    opts.Once = true;
-                }
-                else if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase))
-                {
-                    opts.Minimized = true;
-                }
-            }
-
-            return opts;
-        }
-    }
-
-    internal static class Program
-    {
-        private const string SingleInstanceMutexName = @"Local\LocalPrintSign";
-        private const string ShowUiEventName = @"Local\LocalPrintSign_ShowUi";
-        private const string AppVersion = "1.0.0";
-
-        [STAThread]
-        private static int Main(string[] args)
-        {
-            AppOptions options = AppOptions.Parse(args);
-            if (options.Once)
-            {
-                return RunOnce(options);
-            }
-
-            bool createdNew;
-            using (var mutex = new Mutex(true, SingleInstanceMutexName, out createdNew))
-            {
-                if (!createdNew)
-                {
-                    EventWaitHandle existingEvent;
-                    if (EventWaitHandle.TryOpenExisting(ShowUiEventName, out existingEvent))
-                    {
-                        using (existingEvent)
-                        {
-                            existingEvent.Set();
-                        }
-                    }
-
-                    return 0;
-                }
-
-                using (var showUiEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowUiEventName))
-                {
-                    Application.EnableVisualStyles();
-                    Application.SetCompatibleTextRenderingDefault(false);
-                    Application.Run(new TrayAppContext(options, AppVersion, showUiEvent));
-                }
-            }
-
-            return 0;
-        }
-
-        private static int RunOnce(AppOptions options)
-        {
-            string dataDir = Path.GetDirectoryName(Path.GetFullPath(options.ConfigPath)) ?? SelfInstall.DefaultInstallDir;
-            var configStore = new ConfigStore(options.ConfigPath);
-            var logger = new FileLogger(Path.Combine(dataDir, "agent.log"));
-            AgentConfig cfg = configStore.Load();
-            if (cfg == null || string.IsNullOrEmpty(cfg.Url) || string.IsNullOrEmpty(cfg.Token))
-            {
-                logger.Info("нет config.json, нужна привязка");
-                return 3;
-            }
-
-            var transport = new HttpAgentTransport(AppVersion);
-            var doneStore = new DoneStore(Path.Combine(dataDir, "done.json"));
-            var printer = new WinPrinterBackend(options.DryRunDir, logger);
-            var signBackend = new WinCryptoProBackend(dataDir, new FileLogger(Path.Combine(dataDir, "sign.log")));
-            bool runSign = false;
-
-            using (var cts = new CancellationTokenSource())
-            {
-                var printWorker = new PrintWorker(transport, printer, doneStore, logger, new NullStatusSink(), () => runSign = true);
-                bool ok = printWorker.Run(cfg, true, cts.Token);
-                if (ok && runSign)
-                {
-                    var signWorker = new SignWorker(
-                        transport,
-                        signBackend,
-                        configStore,
-                        new FileLogger(Path.Combine(dataDir, "sign.log")),
-                        new NullStatusSink(),
-                        AppVersion);
-                    signWorker.Run(cfg, true, cts.Token);
-                }
-
-                return ok ? 0 : 2;
-            }
         }
     }
 }

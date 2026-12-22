@@ -280,17 +280,20 @@ namespace LocalPrintSign
             {
                 uint needed;
                 uint returned;
-                EnumJobs(handle, 0, 128, 1, IntPtr.Zero, 0, out needed, out returned);
-                if (needed == 0)
+                bool firstOk = EnumJobs(handle, 0, 128, 1, IntPtr.Zero, 0, out needed, out returned);
+                if (firstOk && needed == 0)
+                {
+                    return true;
+                }
+
+                if (!firstOk)
                 {
                     int last = Marshal.GetLastWin32Error();
-                    if (last == 0)
+                    if (last != 122 || needed == 0)
                     {
-                        return true;
+                        error = "EnumJobs code=" + last;
+                        return false;
                     }
-
-                    error = "EnumJobs code=" + last;
-                    return false;
                 }
 
                 buf = Marshal.AllocHGlobal((int)needed);
