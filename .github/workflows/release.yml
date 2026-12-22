@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run unit tests
+        run: dotnet test tests/LocalPrintSign.Tests/LocalPrintSign.Tests.csproj -c Release
+
+      - name: Build single-file net48 executable
+        run: dotnet build src/LocalPrintSign/LocalPrintSign.csproj -c Release
+
+      - name: Upload unsigned artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-LocalPrintSign
+          path: src/LocalPrintSign/bin/Release/net48/LocalPrintSign.exe
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - name: Submit signing request to SignPath Foundation
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: LocalPrintSign
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Upload signed artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-LocalPrintSign
+          path: signed/LocalPrintSign.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [build, sign]
+    if: ${{ always() && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
+    runs-on: windows-latest
+    steps:
+      - name: Download signed artifact
+        if: ${{ needs.sign.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: release-LocalPrintSign
+          path: dist
+
+      - name: Download unsigned artifact
+        if: ${{ needs.sign.result == 'skipped' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-LocalPrintSign
+          path: dist
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Path "dist/LocalPrintSign.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  LocalPrintSign.exe" | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/LocalPrintSign.exe dist/SHA256SUMS.txt --generate-notes

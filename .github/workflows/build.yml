@@ -1,0 +1,48 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run unit tests
+        run: dotnet test tests/LocalPrintSign.Tests/LocalPrintSign.Tests.csproj -c Release
+
+      - name: Build single-file net48 executable
+        run: dotnet build src/LocalPrintSign/LocalPrintSign.csproj -c Release
+
+      - name: Verify single exe output without extra dlls
+        shell: pwsh
+        run: |
+          $outDir = "src/LocalPrintSign/bin/Release/net48"
+          $exe = Get-ChildItem -Path $outDir -Filter "*.exe" -File
+          $dlls = Get-ChildItem -Path $outDir -Filter "*.dll" -File
+          if ($exe.Count -ne 1 -or $exe[0].Name -ne "LocalPrintSign.exe") {
+            throw "Expected exactly LocalPrintSign.exe, got: $($exe.Name -join ', ')"
+          }
+          if ($dlls.Count -ne 0) {
+            throw "Unexpected DLL files in output: $($dlls.Name -join ', ')"
+          }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalPrintSign-win-net48
+          path: src/LocalPrintSign/bin/Release/net48/LocalPrintSign.exe
+          if-no-files-found: error
